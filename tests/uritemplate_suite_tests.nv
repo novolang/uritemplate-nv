@@ -1,0 +1,154 @@
+// uritemplate_suite_tests.nv — the uritemplate-test suite.
+//
+// The files under `tests/data/` are the four JSON files of the
+// uri-templates/uritemplate-test repository, taken at the commit named in
+// `tests/data/SOURCE.txt`.  Every test case of every group is run:
+//
+//   - `spec-examples.json`, the overview table of RFC 6570 section 1.2;
+//   - `spec-examples-by-section.json`, the walkthroughs of section 3.2;
+//   - `extended-tests.json`, more complex cases;
+//   - `negative-tests.json`, templates that must be refused.
+//
+// A group carries the variables, a level, and its cases.  A case is a
+// template and what it expands to: a string, a list of strings of which one
+// must match (an associative array has no defined order), or `false` for a
+// template that must fail.  Beyond the suite's own check, the harness holds
+// each template to the group's level, and checks that the highest level in
+// a group is the level it declares.
+
+use std.fs
+use std.json
+use std.list
+use std.str
+use std.test
+use utexpand
+use utparse
+use uttypes
+
+// A value from the JSON, as the string a template would see.
+fn text_of(j: JsonValueH) -> Str
+    if json.type_of(j) == "string"
+        return json.to_str(j) ?? ""
+    json.stringify(j)
+
+// The variables of a group.  A null is an undefined variable and is left
+// out.
+fn vars_of(obj: JsonValueH) -> [UtVar]
+    var out: [UtVar] = []
+    for name in json.keys(obj)
+        let j = json.get(obj, name) ?? json.null()
+        let kind = json.type_of(j)
+        if kind == "array"
+            var items: [Str] = []
+            for i in 0..(json.len(j) ?? 0)
+                list.push(items, text_of(json.index(j, i) ?? json.null()))
+            list.push(out, uttypes.var_list(name, items))
+        else if kind == "object"
+            var pairs: [UtPair] = []
+            for k in json.keys(j)
+                list.push(pairs, uttypes.pair(k, text_of(json.get(j, k) ?? json.null())))
+            list.push(out, uttypes.var_assoc(name, pairs))
+        else if kind != "null"
+            list.push(out, uttypes.var_string(name, text_of(j)))
+    out
+
+// Whether the expansion of `template` is acceptable, given the expected
+// value `want` from the suite.  `want` is a string, a list of strings, or
+// `false`.  The answer is "" when it is acceptable and a sentence if not.
+fn judge(template: Str, want: JsonValueH, vars: [UtVar], group_level: Int, var top: [Int]) -> Str
+    let parsed = utparse.parse(template)
+    let kind = json.type_of(want)
+    match parsed
+        Err(e) =>
+            if kind == "boolean"
+                return ""
+            return "`" + template + "` did not parse: " + e.message()
+        Ok(t)  =>
+            if kind == "boolean"
+                match utexpand.expand(t, vars)
+                    Err(_)  =>
+                        return ""
+                    Ok(got) =>
+                        return "`" + template + "` expanded to `" + got + "` and must fail"
+            let lv = utparse.level(t)
+            if lv > top[0]
+                top[0] = lv
+            if lv > group_level
+                return "`" + template + "` is level " + str.from_int(lv) + " in a level " + str.from_int(group_level) + " group"
+            match utexpand.expand(t, vars)
+                Err(e)  =>
+                    return "`" + template + "` failed to expand: " + e.message()
+                Ok(got) =>
+                    if kind == "string"
+                        if got == (json.to_str(want) ?? "")
+                            return ""
+                        return "`" + template + "` expanded to `" + got + "`, wanted `" + (json.to_str(want) ?? "") + "`"
+                    for i in 0..(json.len(want) ?? 0)
+                        if got == text_of(json.index(want, i) ?? json.null())
+                            return ""
+                    return "`" + template + "` expanded to `" + got + "`, which is none of the accepted answers"
+
+// Run one file; answer the failures and add the case count to `counts`.
+fn run_file(path: Str, var counts: [Int]) -> [Str] [fs]
+    var bad: [Str] = []
+    match fs.read(path)
+        None       => list.push(bad, path + ": cannot be read")
+        Some(text) =>
+            match json.parse(text)
+                None      => list.push(bad, path + ": is not JSON")
+                Some(doc) =>
+                    for gname in json.keys(doc)
+                        let g = json.get(doc, gname) ?? json.null()
+                        let has_level = json.get_int(g, "level") != None
+                        let level = json.get_int(g, "level") ?? 4
+                        let vars = vars_of(json.get(g, "variables") ?? json.null())
+                        let cases = json.get(g, "testcases") ?? json.null()
+                        var top = [1]
+                        var fails = 0
+                        var refused = 0
+                        for i in 0..(json.len(cases) ?? 0)
+                            let c = json.index(cases, i) ?? json.null()
+                            let template = json.to_str(json.index(c, 0) ?? json.null()) ?? ""
+                            let want = json.index(c, 1) ?? json.null()
+                            let r = judge(template, want, vars, level, var top)
+                            counts[0] = counts[0] + 1
+                            if json.type_of(want) == "boolean"
+                                counts[1] = counts[1] + 1
+                                refused = refused + 1
+                            if r != ""
+                                fails = fails + 1
+                                list.push(bad, path + " [" + gname + "]: " + r)
+                        if has_level and refused == 0 and top[0] != level
+                            list.push(bad,
+                                path + " [" + gname + "]: the group says level " + str.from_int(level) + " and its highest template is level " + str.from_int(top[0]))
+    bad
+
+fn run_files(files: [Str]) [io, fs]
+    var counts = [0, 0]
+    var bad: [Str] = []
+    for f in files
+        var one = [0, 0]
+        for b in run_file("tests/data/" + f + ".json", var one)
+            list.push(bad, b)
+        println("${f}: ${one[0]} cases, ${one[1]} that must fail")
+        counts[0] = counts[0] + one[0]
+        counts[1] = counts[1] + one[1]
+    for b in bad
+        println("  FAIL " + b)
+    test.assert_true(list.len(bad) == 0, "${list.len(bad)} cases failed")
+
+@test
+fn test_the_overview_table_of_the_rfc() [io, fs]
+    run_files(["spec-examples"])
+
+@test
+fn test_the_walkthroughs_of_section_3_2() [io, fs]
+    run_files(["spec-examples-by-section"])
+
+@test
+fn test_the_extended_cases() [io, fs]
+    run_files(["extended-tests"])
+
+@test
+fn test_the_templates_that_must_be_refused() [io, fs]
+    run_files(["negative-tests"])

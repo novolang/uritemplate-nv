@@ -1,0 +1,257 @@
+// utparse.nv — reading a template, RFC 6570 section 2.
+//
+// `parse` turns template text into a `UtTemplate`: literals and
+// expressions, in order.  It checks every rule of the grammar that can be
+// checked without values, so a template that parses can fail to expand only
+// for one reason, a prefix modifier on a list or an associative array.
+//
+// WHAT IS REFUSED.  An expression that is not closed, a `}` with no `{`,
+// the operators section 2.2 reserves (`= , ! @ |`), a variable name that is
+// empty or breaks the rule of section 2.3 (letters, digits, `_`, percent-
+// encoded triplets, and single dots between them), a modifier other than
+// `*` or `:` and a length of 1 to 9999, and a literal character outside the
+// grammar of section 2.1: a control byte, a space, and `" < > \ ^ ` |`, and a
+// `%` that does not begin a triplet.
+//
+// WHAT IS ACCEPTED THAT THE GRAMMAR OMITS.  The apostrophe.  Section 2.1
+// leaves `'` out of the literal characters although RFC 3986 makes it a
+// sub-delimiter, and the RFC's own overview table has a template that uses
+// it (`'{var}'`).  Any byte above 0x7F is accepted as part of a literal, as
+// `ucschar` and `iprivate` allow; expansion writes it percent-encoded.
+//
+// THE CURSOR.  The position and the first error live in one `Cur` that each
+// step takes by `var`; after an error every step does nothing and the caller
+// checks once.
+
+use std.list
+use std.str
+use utchars
+use uttypes
+
+// The parser's place in the template and its first error.
+struct Cur
+    src: Str
+    n: Int
+    var pos: Int
+    var err: Int
+    var at: Int
+
+// Record the first error, at the current position.
+fn fail(var c: Cur, code: Int) []
+    if c.err == 0
+        c.err = code
+        c.at = c.pos
+
+// The byte at the cursor, or 0 past the end.
+fn peek(c: Cur) -> Int []
+    str.byte_at_or(c.src, c.pos, 0)
+
+// A byte that may begin or continue a variable name, other than a
+// percent-encoded triplet.
+fn is_varchar(b: Int) -> Bool []
+    b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '_'
+
+// Whether a variable name has a character at the cursor: a `varchar` or a
+// percent-encoded triplet.
+fn at_varchar(c: Cur) -> Bool []
+    c.pos < c.n and (is_varchar(peek(c)) or utchars.pct_at(c.src, c.pos))
+
+// Step over one `varchar`, which is one byte or three.
+fn step_varchar(var c: Cur) []
+    if utchars.pct_at(c.src, c.pos)
+        c.pos = c.pos + 3
+    else
+        c.pos = c.pos + 1
+
+// A variable name, section 2.3: `varchar *( ["."] varchar )`.
+fn parse_varname(var c: Cur) -> Str []
+    if not at_varchar(c)
+        fail(var c, UT_ERR_VARNAME)
+        return ""
+    let start = c.pos
+    step_varchar(var c)
+    while c.pos < c.n and c.err == 0
+        if at_varchar(c)
+            step_varchar(var c)
+        else if peek(c) == '.'
+            c.pos = c.pos + 1
+            if not at_varchar(c)
+                fail(var c, UT_ERR_VARNAME)
+            else
+                step_varchar(var c)
+        else
+            break
+    str.slice(c.src, start, c.pos)
+
+// A prefix length, section 2.4.1: one to four digits, the first not zero.
+fn parse_prefix(var c: Cur) -> Int []
+    let first = peek(c)
+    if first < '1' or first > '9'
+        fail(var c, UT_ERR_MODIFIER)
+        return 0
+    var v = 0
+    var digits = 0
+    while c.pos < c.n and peek(c) >= '0' and peek(c) <= '9'
+        v = v * 10 + (peek(c) - '0')
+        digits = digits + 1
+        c.pos = c.pos + 1
+    if digits > 4
+        fail(var c, UT_ERR_MODIFIER)
+        return 0
+    v
+
+// One variable with its modifier, section 2.3.
+fn parse_varspec(var c: Cur) -> UtVarSpec []
+    let name = parse_varname(var c)
+    var prefix = 0
+    var explode = false
+    if c.err == 0
+        if peek(c) == ':'
+            c.pos = c.pos + 1
+            prefix = parse_prefix(var c)
+        else if peek(c) == '*'
+            c.pos = c.pos + 1
+            explode = true
+    UtVarSpec { name: name, prefix: prefix, explode: explode }
+
+// Whether a byte is one of the operators of levels 2 and 3.
+fn is_operator(b: Int) -> Bool []
+    b == '+' or b == '#' or b == '.' or b == '/' or b == ';' or b == '?' or b == '&'
+
+// Whether a byte is an operator reserved for future use.
+fn is_reserved_operator(b: Int) -> Bool []
+    b == '=' or b == ',' or b == '!' or b == '@' or b == '|'
+
+// An expression, section 2.2.  The cursor is on the byte after `{`.
+fn parse_expression(var c: Cur) -> UtExpr []
+    var op = 0
+    let first = peek(c)
+    if is_operator(first)
+        op = first
+        c.pos = c.pos + 1
+    else if is_reserved_operator(first)
+        fail(var c, UT_ERR_OPERATOR)
+    var vars: [UtVarSpec] = []
+    while c.err == 0
+        if c.pos >= c.n
+            fail(var c, UT_ERR_UNCLOSED)
+            break
+        let spec = parse_varspec(var c)
+        if c.err != 0
+            break
+        list.push(vars, spec)
+        let b = peek(c)
+        if c.pos >= c.n
+            fail(var c, UT_ERR_UNCLOSED)
+        else if b == '}'
+            c.pos = c.pos + 1
+            break
+        else if b == ','
+            c.pos = c.pos + 1
+        else if spec.prefix > 0 or spec.explode
+            fail(var c, UT_ERR_MODIFIER)
+        else
+            fail(var c, UT_ERR_VARNAME)
+    UtExpr { op: op, vars: vars }
+
+// Whether a byte may stand in a literal where it is not part of a triplet.
+// A byte above 0x7F is the start or the rest of a `ucschar` or an `iprivate`.
+fn is_literal_byte(b: Int) -> Bool []
+    if b <= 0x20 or b == 0x7F
+        return false
+    not (b == '"' or b == '%' or b == '<' or b == '>' or b == '\\' or b == '^' or b == '`' or b == '|' or b == '{' or b == '}')
+
+// A run of literal text, section 2.1, up to a brace or the end.
+fn parse_literal(var c: Cur) -> Str []
+    let start = c.pos
+    while c.pos < c.n and c.err == 0
+        let b = peek(c)
+        if b == '{'
+            break
+        if b == '}'
+            fail(var c, UT_ERR_UNMATCHED)
+        else if utchars.pct_at(c.src, c.pos)
+            c.pos = c.pos + 3
+        else if is_literal_byte(b)
+            c.pos = c.pos + 1
+        else
+            fail(var c, UT_ERR_LITERAL)
+    str.slice(c.src, start, c.pos)
+
+// Parse a template.
+//
+// ```novo
+// use std.list
+// use utparse
+// use uttypes
+//
+// fn main() [io]
+//     match utparse.parse("/users{/id}{?fields*}")
+//         Ok(t) => println("${list.len(t.parts)} parts")   // 3 parts
+//         Err(e) => println(e.message())
+// ```
+pub fn parse(template: Str) -> Result<UtTemplate, UtError> []
+    var c = Cur { src: template, n: str.len(template), pos: 0, err: 0, at: 0 }
+    var parts: [UtPart] = []
+    while c.pos < c.n and c.err == 0
+        if peek(c) == '{'
+            c.pos = c.pos + 1
+            let e = parse_expression(var c)
+            if c.err == 0
+                list.push(parts, UtExpression(e))
+        else
+            let text = parse_literal(var c)
+            if c.err == 0
+                list.push(parts, UtLiteral(text))
+    if c.err != 0
+        return Err(UtError { code: c.err, at: c.at })
+    Ok(UtTemplate { parts: parts })
+
+// The names of the variables a template uses, in order of appearance, each
+// once.
+//
+// ```novo
+// use utparse
+// use uttypes
+//
+// fn main() [io]
+//     match utparse.parse("{x,y}/{x}")
+//         Ok(t) => println(str.join(utparse.variable_names(t), ","))   // x,y
+//         Err(_) => println("bad")
+// ```
+pub fn variable_names(t: UtTemplate) -> [Str] []
+    var names: [Str] = []
+    for p in t.parts
+        match p
+            UtExpression(e) =>
+                for v in e.vars
+                    if not list.contains(names, v.name)
+                        list.push(names, v.name)
+            UtLiteral(_)    => ()
+    names
+
+// The level of a template, RFC 6570 section 1.2.
+//
+// Level 1 is plain `{var}`; level 2 adds `{+var}` and `{#var}`; level 3 adds
+// the operators `. / ; ? &` and expressions with several variables; level 4
+// adds the prefix and explode modifiers.  A template with no expressions is
+// level 1.  The answer is the highest level any expression needs.
+pub fn level(t: UtTemplate) -> Int []
+    var top = 1
+    for p in t.parts
+        match p
+            UtExpression(e) =>
+                var lv = 1
+                if e.op == '+' or e.op == '#'
+                    lv = 2
+                else if e.op != 0
+                    lv = 3
+                if list.len(e.vars) > 1 and lv < 3
+                    lv = 3
+                for v in e.vars
+                    if v.prefix > 0 or v.explode
+                        lv = 4
+                if lv > top
+                    top = lv
+            UtLiteral(_)    => ()
+    top

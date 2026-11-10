@@ -1,0 +1,170 @@
+// utexpand.nv — expanding a parsed template, RFC 6570 section 3.
+//
+// `expand` writes the template's literals and, for each expression, the
+// expansion of its variables from the values given.  The operator decides
+// five things (section 3.2, Table in Appendix A):
+//
+//   operator   first   separator   named   if empty   allowed
+//   (none)     ""      ","         no      ""         unreserved
+//   +          ""      ","         no      ""         unreserved, reserved
+//   #          "#"     ","         no      ""         unreserved, reserved
+//   .          "."     "."         no      ""         unreserved
+//   /          "/"     "/"         no      ""         unreserved
+//   ;          ";"     ";"         yes     ""         unreserved
+//   ?          "?"     "&"         yes     "="        unreserved
+//   &          "&"     "&"         yes     "="        unreserved
+//
+// An undefined variable is skipped, and when every variable of an
+// expression is undefined the expression writes nothing, not even its
+// `first` string.  A defined variable that expands to the empty string still
+// counts: `{#empty}` writes `#`.
+//
+// A literal is written with the bytes that are not in the unreserved or
+// reserved sets, or a percent-encoded triplet, written as triplets.  That
+// makes `café` into `caf%C3%A9` and leaves `x%20y` as it is.
+
+use std.list
+use std.str
+use utchars
+use uttypes
+
+// What an operator writes before its first variable.
+fn first_of(op: Int) -> Str []
+    if op == '#' or op == '.' or op == '/' or op == ';' or op == '?' or op == '&'
+        return str.from_byte(op)
+    ""
+
+// What an operator writes between variables.
+fn sep_of(op: Int) -> Str []
+    if op == '.' or op == '/' or op == ';'
+        return str.from_byte(op)
+    if op == '?' or op == '&'
+        return "&"
+    ","
+
+// Whether an operator writes `name=value`.
+fn named_of(op: Int) -> Bool []
+    op == ';' or op == '?' or op == '&'
+
+// What a named operator writes after the name of an empty value.
+fn ifemp_of(op: Int) -> Str []
+    if op == '?' or op == '&'
+        return "="
+    ""
+
+// Whether an operator lets reserved characters and triplets through.
+fn reserved_of(op: Int) -> Bool []
+    op == '+' or op == '#'
+
+// `name=value`, or `name` and the operator's mark when the value is empty.
+fn name_value(name: Str, encoded: Str, ifemp: Str) -> Str []
+    if encoded == ""
+        return name + ifemp
+    name + "=" + encoded
+
+// A string value: the value cut to the prefix, then encoded.
+fn expand_string(spec: UtVarSpec, s: Str, op: Int) -> Str []
+    var text = s
+    if spec.prefix > 0
+        text = str.slice(s, 0, utchars.prefix_bytes(s, spec.prefix))
+    let enc = utchars.encode(text, reserved_of(op))
+    if named_of(op)
+        return name_value(spec.name, enc, ifemp_of(op))
+    enc
+
+// A list value.
+fn expand_list(spec: UtVarSpec, items: [Str], op: Int) -> Str []
+    let allow = reserved_of(op)
+    var encoded: [Str] = []
+    for item in items
+        list.push(encoded, utchars.encode(item, allow))
+    if spec.explode
+        if named_of(op)
+            var parts: [Str] = []
+            for e in encoded
+                list.push(parts, name_value(spec.name, e, ifemp_of(op)))
+            return str.join(parts, sep_of(op))
+        return str.join(encoded, sep_of(op))
+    let joined = str.join(encoded, ",")
+    if named_of(op)
+        return name_value(spec.name, joined, ifemp_of(op))
+    joined
+
+// `=value`, or the operator's mark when the value is empty.
+fn valued(encoded: Str, ifemp: Str) -> Str []
+    if encoded == ""
+        return ifemp
+    "=" + encoded
+
+// An associative-array value.
+fn expand_assoc(spec: UtVarSpec, pairs: [UtPair], op: Int) -> Str []
+    let allow = reserved_of(op)
+    var parts: [Str] = []
+    if spec.explode
+        for p in pairs
+            list.push(parts,
+                utchars.encode(p.key, allow) + valued(utchars.encode(p.value, allow), ifemp_of(op)))
+        return str.join(parts, sep_of(op))
+    for p in pairs
+        list.push(parts, utchars.encode(p.key, allow))
+        list.push(parts, utchars.encode(p.value, allow))
+    let joined = str.join(parts, ",")
+    if named_of(op)
+        return name_value(spec.name, joined, ifemp_of(op))
+    joined
+
+// One expression.
+fn expand_expr(e: UtExpr, vars: [UtVar]) -> Result<Str, UtError> []
+    var pieces: [Str] = []
+    for spec in e.vars
+        match uttypes.lookup(vars, spec.name)
+            None        => ()
+            Some(value) =>
+                if not uttypes.is_empty_composite(value)
+                    match value
+                        UtString(s)    => list.push(pieces, expand_string(spec, s, e.op))
+                        UtList(items)  =>
+                            if spec.prefix > 0
+                                return Err(UtError { code: UT_ERR_PREFIX_ON_COMPOSITE, at: -1 })
+                            list.push(pieces, expand_list(spec, items, e.op))
+                        UtAssoc(pairs) =>
+                            if spec.prefix > 0
+                                return Err(UtError { code: UT_ERR_PREFIX_ON_COMPOSITE, at: -1 })
+                            list.push(pieces, expand_assoc(spec, pairs, e.op))
+    if list.len(pieces) == 0
+        return Ok("")
+    Ok(first_of(e.op) + str.join(pieces, sep_of(e.op)))
+
+// Expand a parsed template with the values given.
+//
+// Answers `Err` with `UT_ERR_PREFIX_ON_COMPOSITE` when a prefix modifier
+// meets a list or an associative array: RFC 6570 section 2.4.1 allows a
+// prefix on a string only.
+//
+// ```novo
+// use utexpand
+// use utparse
+// use uttypes
+//
+// fn main() [io]
+//     let vars = [uttypes.var_string("id", "42"), uttypes.var_list("tags", ["a", "b"])]
+//     match utparse.parse("/items{/id}{?tags*}")
+//         Err(e) => println(e.message())
+//         Ok(t) =>
+//             match utexpand.expand(t, vars)
+//                 Ok(uri) => println(uri)   // /items/42?tags=a&tags=b
+//                 Err(e) => println(e.message())
+// ```
+pub fn expand(t: UtTemplate, vars: [UtVar]) -> Result<Str, UtError> []
+    var out = ""
+    for p in t.parts
+        match p
+            UtLiteral(text) =>
+                out = out + utchars.encode(text, true)
+            UtExpression(e) =>
+                match expand_expr(e, vars)
+                    Err(x)    =>
+                        return Err(x)
+                    Ok(piece) =>
+                        out = out + piece
+    Ok(out)

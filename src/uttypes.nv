@@ -1,0 +1,157 @@
+// uttypes.nv — the template, the variables, and the errors.
+//
+// A URI Template is literal text with expressions in braces.  An expression
+// is an operator (or none) and a list of variables, each with an optional
+// modifier: `{/path*}`, `{?q,page}`, `{var:3}`.  Parsing a template gives a
+// `UtTemplate`, a list of parts that can be expanded any number of times.
+//
+// The values a template is expanded with are `UtVar` bindings.  RFC 6570
+// section 2.3 gives a variable one of four states: undefined, a string, a
+// list of strings, or an associative array of name and value strings.  A
+// name with no binding is undefined, and a list or an array with no members
+// is undefined as well, so there is no variant for it.  The pairs of an
+// associative array are kept in the order given, which is the order a
+// non-exploded expansion lists them in.
+//
+// A variant is constructed by name across a whole assembly, so the variants
+// here carry the prefix `Ut`.
+
+use std.list
+use std.str
+
+// ── Errors ───────────────────────────────────────────────────────────
+
+// A `{` with no `}` after it.
+pub const UT_ERR_UNCLOSED = 1
+// A `}` with no `{` before it.
+pub const UT_ERR_UNMATCHED = 2
+// An operator that RFC 6570 section 2.2 reserves for later use: one of
+// `=`, `,`, `!`, `@` and `|`.
+pub const UT_ERR_OPERATOR = 3
+// A variable name that is empty or breaks the grammar of section 2.3.
+pub const UT_ERR_VARNAME = 4
+// A modifier that is not `*` or `:` and a prefix length from 1 to 9999.
+pub const UT_ERR_MODIFIER = 5
+// A literal character the grammar of section 2.1 does not allow.
+pub const UT_ERR_LITERAL = 6
+// Expanding: a prefix modifier applied to a list or an associative array.
+pub const UT_ERR_PREFIX_ON_COMPOSITE = 7
+
+// What went wrong, and where.
+//
+// `code` is one of the `UT_ERR_` constants.  `at` is the byte offset in the
+// template for a parse error, and -1 for an expansion error.
+pub struct UtError
+    code: Int
+    at: Int
+
+// A sentence for an error code.
+pub fn code_message(code: Int) -> Str []
+    if code == UT_ERR_UNCLOSED
+        return "expression is not closed"
+    if code == UT_ERR_UNMATCHED
+        return "closing brace without an expression"
+    if code == UT_ERR_OPERATOR
+        return "operator reserved for future use"
+    if code == UT_ERR_VARNAME
+        return "malformed variable name"
+    if code == UT_ERR_MODIFIER
+        return "malformed modifier"
+    if code == UT_ERR_LITERAL
+        return "character not allowed in a literal"
+    if code == UT_ERR_PREFIX_ON_COMPOSITE
+        return "prefix modifier on a list or associative array"
+    "unknown error"
+
+impl Error for UtError
+    // The sentence for the error's code, with the offset when there is one.
+    fn message(self) -> Str
+        if self.at < 0
+            return code_message(self.code)
+        code_message(self.code) + " at offset " + str.from_int(self.at)
+
+// ── The template ─────────────────────────────────────────────────────
+
+// One variable of an expression: its name, a prefix length, and whether it
+// is exploded.
+//
+// `prefix` is 0 when there is no prefix modifier (`:` and a length from 1
+// to 9999 is the modifier, so 0 is free to mean none).
+pub struct UtVarSpec
+    name: Str
+    prefix: Int
+    explode: Bool
+
+// An expression: its operator and its variables.
+//
+// `op` is the byte of the operator, one of `+ # . / ; ? &`, or 0 for the
+// plain `{var}` form.
+pub struct UtExpr
+    op: Int
+    vars: [UtVarSpec]
+
+// A part of a template.
+pub enum UtPart
+    // Text copied to the result, percent-encoded where it is not a URI
+    // character.
+    UtLiteral(text: Str)
+    // An expression to expand.
+    UtExpression(expr: UtExpr)
+
+// A parsed template.
+pub struct UtTemplate
+    parts: [UtPart]
+
+// ── The variables ────────────────────────────────────────────────────
+
+// One name and value of an associative array.
+pub struct UtPair
+    key: Str
+    value: Str
+
+// A variable's value.
+pub enum UtValue
+    // A string.
+    UtString(s: Str)
+    // A list of strings.
+    UtList(items: [Str])
+    // An associative array: pairs in order.
+    UtAssoc(pairs: [UtPair])
+
+// A variable: a name bound to a value.
+pub struct UtVar
+    name: Str
+    value: UtValue
+
+// A string variable.
+pub fn var_string(name: Str, s: Str) -> UtVar []
+    UtVar { name: name, value: UtString(s) }
+
+// A list variable.
+pub fn var_list(name: Str, items: [Str]) -> UtVar []
+    UtVar { name: name, value: UtList(items) }
+
+// An associative-array variable.
+pub fn var_assoc(name: Str, pairs: [UtPair]) -> UtVar []
+    UtVar { name: name, value: UtAssoc(pairs) }
+
+// One pair of an associative array.
+pub fn pair(key: Str, value: Str) -> UtPair []
+    UtPair { key: key, value: value }
+
+// The value bound to a name, or `None` when there is none.  The first
+// binding of a name wins.
+pub fn lookup(vars: [UtVar], name: Str) -> ?UtValue []
+    for v in vars
+        if v.name == name
+            return Some(v.value)
+    None
+
+// Whether a value is undefined in the sense of RFC 6570 section 2.3: a list
+// or an associative array with no members.  A string, even the empty one, is
+// defined.
+pub fn is_empty_composite(v: UtValue) -> Bool []
+    match v
+        UtString(_)    => false
+        UtList(items)  => list.len(items) == 0
+        UtAssoc(pairs) => list.len(pairs) == 0

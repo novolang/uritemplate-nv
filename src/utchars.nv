@@ -1,0 +1,95 @@
+// utchars.nv — the character sets of RFC 3986 and RFC 6570, and percent-
+// encoding.
+//
+// A template expands to a URI reference, and a URI reference is made of
+// a few character sets.  RFC 3986 section 2.3 names the unreserved
+// characters, and section 2.2 the reserved ones, split into general
+// delimiters and sub-delimiters.  Simple expansion passes only the
+// unreserved characters through; reserved expansion (`{+x}`, `{#x}`) also
+// passes the reserved characters and any percent-encoded triplet already in
+// the value.  Every other byte is written as `%` and two upper-case
+// hexadecimal digits (RFC 6570 section 3.2.1).
+//
+// A value is a `Str`, which holds UTF-8, and is encoded a byte at a time:
+// the UTF-8 bytes of a character are what RFC 6570 asks to be written as
+// triplets.  A byte is an `Int` from 0 to 255.
+
+use std.str
+
+// An ASCII letter or digit, or one of `-`, `.`, `_`, `~`: RFC 3986
+// section 2.3.
+pub fn is_unreserved(b: Int) -> Bool []
+    b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '-' or b == '.' or b == '_' or b == '~'
+
+// A general delimiter, `:/?#[]@`, or a sub-delimiter, `!$&'()*+,;=`: RFC
+// 3986 section 2.2.
+pub fn is_reserved(b: Int) -> Bool []
+    b == ':' or b == '/' or b == '?' or b == '#' or b == '[' or b == ']' or b == '@' or b == '!' or b == '$' or b == '&' or b == '\'' or b == '(' or b == ')' or b == '*' or b == '+' or b == ',' or b == ';' or b == '='
+
+// A hexadecimal digit of either case.
+pub fn is_hex(b: Int) -> Bool []
+    b >= '0' and b <= '9' or b >= 'a' and b <= 'f' or b >= 'A' and b <= 'F'
+
+// Whether `s` has a percent-encoded triplet at `i`: a `%` and two
+// hexadecimal digits.
+pub fn pct_at(s: Str, i: Int) -> Bool []
+    str.byte_at_or(s, i, 0) == '%' and is_hex(str.byte_at_or(s, i + 1, 0)) and is_hex(str.byte_at_or(s, i + 2, 0))
+
+// The upper-case hexadecimal digit for a value from 0 to 15.
+fn hex_upper(v: Int) -> Str []
+    if v < 10
+        return str.from_byte('0' + v)
+    str.from_byte('A' + v - 10)
+
+// Percent-encode one byte: `%` and two upper-case hexadecimal digits.
+pub fn pct_byte(b: Int) -> Str []
+    "%" + hex_upper(b / 16) + hex_upper(b % 16)
+
+// Encode a value for expansion.
+//
+// With `allow_reserved` false only unreserved bytes pass through, and `%` is
+// written as `%25` like any other byte.  With it true the reserved bytes
+// pass through, and so does a `%` that begins a valid triplet.
+//
+// ```novo
+// use utchars
+//
+// fn main() [io]
+//     println(utchars.encode("Hello World!", false))   // Hello%20World%21
+//     println(utchars.encode("Hello World!", true))    // Hello%20World!
+// ```
+pub fn encode(s: Str, allow_reserved: Bool) -> Str []
+    var out = ""
+    let n = str.len(s)
+    var run = 0
+    var i = 0
+    while i < n
+        let b = str.byte_at_or(s, i, 0)
+        if is_unreserved(b) or allow_reserved and is_reserved(b)
+            i = i + 1
+        else if allow_reserved and pct_at(s, i)
+            i = i + 3
+        else
+            out = out + str.slice(s, run, i) + pct_byte(b)
+            i = i + 1
+            run = i
+    out + str.slice(s, run, n)
+
+// The number of bytes in the first `count` characters of `s`, counting a
+// Unicode code point as one character (RFC 6570 section 3.2.1).  A `s` with
+// fewer characters answers its whole length.
+//
+// A character is a lead byte and the continuation bytes `0x80` to `0xBF`
+// that follow it.
+pub fn prefix_bytes(s: Str, count: Int) -> Int []
+    let n = str.len(s)
+    var i = 0
+    var seen = 0
+    while i < n
+        let b = str.byte_at_or(s, i, 0)
+        if b < 0x80 or b >= 0xC0
+            if seen == count
+                return i
+            seen = seen + 1
+        i = i + 1
+    n

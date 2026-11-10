@@ -1,0 +1,31 @@
+[package]
+name        = "uritemplate-nv"
+version     = "0.1.0"
+description = "URI Templates for novo-lang, RFC 6570, all four levels: simple, reserved, fragment, label, path, path-parameter, query and query-continuation expansion; prefix and explode modifiers; string, list and associative-array values; percent-encoding of the unreserved and reserved sets. A template is parsed once into parts that can be expanded any number of times. Checked against the uritemplate-test suite."
+license     = "Apache-2.0"
+stability   = "experimental"
+
+# `core`.  A template is a string the caller already holds, and an expansion
+# is a string built from it and from values the caller passes in.  Nothing
+# here reads a file or a socket, so no function declares an effect.
+#
+# No build for a microcontroller: a template is parsed into a growable list
+# of parts and an expansion builds a string of unbounded length.
+layer       = "core"
+
+category    = "networking"
+
+tags        = ["uri-template", "rfc6570", "url", "uri", "expansion", "percent-encoding", "sans-io"]
+repository  = "https://github.com/novolang/uritemplate-nv"
+maintainers = ["novo-lang"]
+novo        = ">= 0.23.0"
+
+# A library: no `main`, so `novo pkg build` type-checks and
+# effect-checks every module under `src/` and writes no binary.
+
+[docs.pages]
+"README.md" = "Expanding RFC 6570 URI Templates with lists and associative arrays"
+
+[dependencies]
+# None.  Percent-encoding is a loop over bytes with two character sets, and
+# the standard library's URL functions do not encode by RFC 6570's sets.

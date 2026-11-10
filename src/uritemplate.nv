@@ -1,0 +1,32 @@
+// uritemplate.nv — URI Templates in one call.
+//
+// `expand` parses a template and expands it.  A program that expands the
+// same template many times parses it once with `utparse.parse` and calls
+// `utexpand.expand`; a program that expands a template once calls this.
+//
+// The values are `UtVar` bindings built with the constructors of `uttypes`:
+// `var_string`, `var_list` and `var_assoc`.
+
+use utexpand
+use utparse
+use uttypes
+
+// Expand a template with the values given.
+//
+// A template that does not parse, or that applies a prefix modifier to a
+// list or an associative array, answers `Err`.
+//
+// ```novo
+// use uritemplate
+// use uttypes
+//
+// fn main() [io]
+//     let vars = [uttypes.var_string("owner", "novolang"), uttypes.var_string("repo", "uritemplate-nv")]
+//     match uritemplate.expand("https://example.org/{owner}/{repo}{?page,per_page}", vars)
+//         Ok(uri) => println(uri)   // https://example.org/novolang/uritemplate-nv
+//         Err(e) => println(e.message())
+// ```
+pub fn expand(template: Str, vars: [UtVar]) -> Result<Str, UtError> []
+    match utparse.parse(template)
+        Err(e) => Err(e)
+        Ok(t)  => utexpand.expand(t, vars)

@@ -1,0 +1,314 @@
+// uritemplate_api_tests.nv — the API, the error codes, and the edges of the
+// encoder.
+//
+// The uritemplate-test suite in `uritemplate_suite_tests.nv` is the proof
+// that expansion agrees with RFC 6570.  This file holds what a suite of
+// templates and answers cannot say: the code and the offset of each error,
+// the level of a template, the character sets, and how the encoder cuts a
+// value at a character.
+
+use std.list
+use std.str
+use std.test
+use uritemplate
+use utchars
+use utexpand
+use utparse
+use uttypes
+
+// The error code of a template that does not parse, or 0.
+fn parse_code(t: Str) -> Int
+    match utparse.parse(t)
+        Ok(_)  => 0
+        Err(e) => e.code
+
+// The offset of a parse error, or -2.
+fn parse_at(t: Str) -> Int
+    match utparse.parse(t)
+        Ok(_)  => -2
+        Err(e) => e.at
+
+// The expansion of a template, or "!" if it fails.
+fn run(t: Str, vars: [UtVar]) -> Str
+    match uritemplate.expand(t, vars)
+        Ok(s)  => s
+        Err(_) => "!"
+
+fn level_of(t: Str) -> Int
+    match utparse.parse(t)
+        Ok(p)  => utparse.level(p)
+        Err(_) => -1
+
+// ── Characters and the encoder ───────────────────────────────────────
+
+@test
+fn test_the_character_sets_are_those_of_rfc_3986()
+    test.case("unreserved")
+    let unreserved = "abcxyzABCXYZ0189-._~"
+    for i in 0..str.len(unreserved)
+        test.assert(utchars.is_unreserved(str.byte_at_or(unreserved, i, 0)))
+        test.assert(not utchars.is_reserved(str.byte_at_or(unreserved, i, 0)))
+    test.assert(not utchars.is_unreserved('%') and not utchars.is_unreserved(' ') and not utchars.is_unreserved('/'))
+
+    test.case("reserved: the general delimiters and the sub-delimiters")
+    let reserved = ":/?#[]@!$&'()*+,;="
+    for i in 0..str.len(reserved)
+        test.assert(utchars.is_reserved(str.byte_at_or(reserved, i, 0)))
+        test.assert(not utchars.is_unreserved(str.byte_at_or(reserved, i, 0)))
+    test.assert(not utchars.is_reserved('%') and not utchars.is_reserved('"') and not utchars.is_reserved('<'))
+
+    test.case("hexadecimal digits of both cases")
+    test.assert(utchars.is_hex('0') and utchars.is_hex('9') and utchars.is_hex('a') and utchars.is_hex('f'))
+    test.assert(utchars.is_hex('A') and utchars.is_hex('F'))
+    test.assert(not utchars.is_hex('g') and not utchars.is_hex('G') and not utchars.is_hex('/') and not utchars.is_hex(':'))
+
+    test.case("a triplet needs a percent sign and two digits")
+    test.assert(utchars.pct_at("a%2Fb", 1) and utchars.pct_at("%2f", 0))
+    test.assert(not utchars.pct_at("%2", 0) and not utchars.pct_at("%2g", 0) and not utchars.pct_at("%g2", 0))
+    test.assert(not utchars.pct_at("a%2Fb", 0))
+
+@test
+fn test_encoding_writes_upper_case_triplets_for_the_bytes_outside_the_set()
+    test.case("unreserved only")
+    test.assert(utchars.encode("Hello World!", false) == "Hello%20World%21")
+    test.assert(utchars.encode("a/b?c", false) == "a%2Fb%3Fc")
+    test.assert(utchars.encode("100%", false) == "100%25")
+    test.assert(utchars.encode("%41", false) == "%2541")
+    test.assert(utchars.encode("", false) == "")
+    test.assert(utchars.encode("plain-text_1.0~", false) == "plain-text_1.0~")
+
+    test.case("reserved characters and valid triplets pass")
+    test.assert(utchars.encode("Hello World!", true) == "Hello%20World!")
+    test.assert(utchars.encode("a/b?c#d", true) == "a/b?c#d")
+    test.assert(utchars.encode("%41%4a", true) == "%41%4a")
+    test.assert(utchars.encode("%4", true) == "%254")
+    test.assert(utchars.encode("%zz", true) == "%25zz")
+    test.assert(utchars.encode("50%", true) == "50%25")
+
+    test.case("a multi-byte character is written as the triplets of its UTF-8 bytes")
+    test.assert(utchars.encode("é", false) == "%C3%A9")
+    test.assert(utchars.encode("€", true) == "%E2%82%AC")
+    test.assert(utchars.encode("a é b", false) == "a%20%C3%A9%20b")
+    test.assert(utchars.pct_byte(0) == "%00")
+    test.assert(utchars.pct_byte(255) == "%FF")
+    test.assert(utchars.pct_byte(0x9a) == "%9A")
+
+@test
+fn test_a_prefix_counts_characters_not_bytes()
+    test.case("ASCII")
+    test.assert(utchars.prefix_bytes("abcdef", 3) == 3)
+    test.assert(utchars.prefix_bytes("abcdef", 0) == 0)
+    test.assert(utchars.prefix_bytes("abc", 9) == 3)
+    test.assert(utchars.prefix_bytes("", 2) == 0)
+    test.case("two, three and four bytes to a character")
+    test.assert(utchars.prefix_bytes("éa", 1) == 2)
+    test.assert(utchars.prefix_bytes("€a", 1) == 3)
+    test.assert(utchars.prefix_bytes("𝄞a", 1) == 4)
+    test.assert(utchars.prefix_bytes("a€b", 2) == 4)
+    test.assert(utchars.prefix_bytes("a€b", 3) == 5)
+
+// ── Errors and levels ────────────────────────────────────────────────
+
+@test
+fn test_each_parse_error_has_a_code_and_an_offset()
+    test.case("braces")
+    test.assert(parse_code("{x") == UT_ERR_UNCLOSED)
+    test.assert(parse_code("{") == UT_ERR_UNCLOSED)
+    test.assert(parse_code("{x,") == UT_ERR_UNCLOSED)
+    test.assert(parse_code("{x:3") == UT_ERR_UNCLOSED)
+    test.assert(parse_code("x}") == UT_ERR_UNMATCHED)
+    test.assert(parse_at("ab}") == 2)
+
+    test.case("reserved operators")
+    for op in ["=", ",", "!", "@", "|"]
+        test.assert(parse_code("{" + op + "x}") == UT_ERR_OPERATOR)
+
+    test.case("variable names")
+    test.assert(parse_code("{}") == UT_ERR_VARNAME)
+    test.assert(parse_code("{?}") == UT_ERR_VARNAME)
+    test.assert(parse_code("{x.}") == UT_ERR_VARNAME)
+    test.assert(parse_code("{x..y}") == UT_ERR_VARNAME)
+    test.assert(parse_code("{x y}") == UT_ERR_VARNAME)
+    test.assert(parse_code("{x-y}") == UT_ERR_VARNAME)
+    test.assert(parse_code("{%2x}") == UT_ERR_VARNAME)
+    test.assert(parse_code("{x,,y}") == UT_ERR_VARNAME)
+    test.assert(parse_code("{a.b.c}") == 0)
+    test.assert(parse_code("{%41.b}") == 0)
+
+    test.case("modifiers")
+    test.assert(parse_code("{x:0}") == UT_ERR_MODIFIER)
+    test.assert(parse_code("{x:01}") == UT_ERR_MODIFIER)
+    test.assert(parse_code("{x:}") == UT_ERR_MODIFIER)
+    test.assert(parse_code("{x:10000}") == UT_ERR_MODIFIER)
+    test.assert(parse_code("{x:9999}") == 0)
+    test.assert(parse_code("{x:1}") == 0)
+    test.assert(parse_code("{x:2*}") == UT_ERR_MODIFIER)
+    test.assert(parse_code("{x*:2}") == UT_ERR_MODIFIER)
+    test.assert(parse_code("{x*y}") == UT_ERR_MODIFIER)
+
+    test.case("literals")
+    for bad in ["a b", "a\"b", "a<b", "a>b", "a\\b", "a^b", "a`b", "a|b", "a%b", "a%4g", "a\tb"]
+        test.assert_true(parse_code(bad) == UT_ERR_LITERAL, "literal " + bad)
+    test.assert(parse_at("ab c") == 2)
+    test.assert(parse_code("a'b") == 0)
+    test.assert(parse_code("a" + str.from_byte(0x80)) == 0)
+    test.assert(parse_code("a" + str.from_byte(0xFF)) == 0)
+    test.assert(parse_code("café/%20/x") == 0)
+    test.assert(parse_code("") == 0)
+
+@test
+fn test_a_template_has_the_level_of_its_hardest_expression()
+    test.case("one level at a time")
+    test.assert(level_of("") == 1)
+    test.assert(level_of("/plain/text") == 1)
+    test.assert(level_of("{x}") == 1)
+    test.assert(level_of("{+x}") == 2)
+    test.assert(level_of("{#x}") == 2)
+    test.assert(level_of("{x,y}") == 3)
+    test.assert(level_of("{+x,y}") == 3)
+    for op in [".", "/", ";", "?", "&"]
+        test.assert(level_of("{" + op + "x}") == 3)
+    test.assert(level_of("{x:3}") == 4)
+    test.assert(level_of("{x*}") == 4)
+    test.assert(level_of("{+x*}") == 4)
+    test.assert(level_of("{x}{+y}{?z}{w:2}") == 4)
+    test.assert(level_of("{x}{+y}") == 2)
+
+@test
+fn test_the_variable_names_are_listed_once_in_order()
+    test.case("names")
+    match utparse.parse("/{a,b}{?c*}/{a}{+d:2}")
+        Ok(t)  =>
+            let names = utparse.variable_names(t)
+            test.assert(names == ["a", "b", "c", "d"])
+        Err(_) => test.fail("parsed")
+    match utparse.parse("no-expressions")
+        Ok(t)  => test.assert(list.len(utparse.variable_names(t)) == 0)
+        Err(_) => test.fail("parsed")
+
+@test
+fn test_the_error_reports_its_code_and_offset()
+    test.case("each code reads differently")
+    var seen: [Str] = []
+    for code in 1..8
+        let m = uttypes.code_message(code)
+        test.assert(not list.contains(seen, m))
+        list.push(seen, m)
+    test.assert(uttypes.code_message(99) == "unknown error")
+
+    test.case("the Error impl adds the offset when there is one")
+    let e = UtError { code: UT_ERR_UNCLOSED, at: 4 }
+    test.assert(e.message() == "expression is not closed at offset 4")
+    let x = UtError { code: UT_ERR_PREFIX_ON_COMPOSITE, at: -1 }
+    test.assert(x.message() == "prefix modifier on a list or associative array")
+
+// ── Values ───────────────────────────────────────────────────────────
+
+@test
+fn test_a_name_with_no_binding_is_undefined_and_the_first_binding_wins()
+    test.case("lookup")
+    let vars = [uttypes.var_string("a", "first"),
+        uttypes.var_string("a", "second"),
+        uttypes.var_list("l", ["x"])]
+    test.assert(run("{a}", vars) == "first")
+    test.assert(run("{b}", vars) == "")
+    test.assert(run("{b", vars) == "!")
+    test.assert(run("{?b}", vars) == "")
+    test.assert(uttypes.lookup(vars, "zzz") == None)
+    test.assert(uttypes.lookup(vars, "a") == Some(UtString("first")))
+
+    test.case("a list or array with no members is undefined; an empty string is not")
+    let empties = [uttypes.var_list("l", []), uttypes.var_assoc("m", []), uttypes.var_string("s", "")]
+    test.assert(run("{#l}", empties) == "")
+    test.assert(run("{#m}", empties) == "")
+    test.assert(run("{#s}", empties) == "#")
+    test.assert(run("{;s}", empties) == ";s")
+    test.assert(run("{?s}", empties) == "?s=")
+    test.assert(run("{?l,s}", empties) == "?s=")
+    test.assert(uttypes.is_empty_composite(UtList([])) and uttypes.is_empty_composite(UtAssoc([])))
+    test.assert(not uttypes.is_empty_composite(UtString("")) and not uttypes.is_empty_composite(UtList(["x"])))
+
+@test
+fn test_an_associative_array_keeps_its_pairs_in_order()
+    test.case("exploded and not")
+    let vars = [uttypes.var_assoc("k", [uttypes.pair("b", "2"), uttypes.pair("a", "1")])]
+    test.assert(run("{k}", vars) == "b,2,a,1")
+    test.assert(run("{k*}", vars) == "b=2,a=1")
+    test.assert(run("{?k}", vars) == "?k=b,2,a,1")
+    test.assert(run("{?k*}", vars) == "?b=2&a=1")
+    test.assert(run("{;k*}", vars) == ";b=2;a=1")
+    test.assert(run("{/k*}", vars) == "/b=2/a=1")
+
+    test.case("an empty value drops its equals sign except in a query")
+    let sparse = [uttypes.var_assoc("k", [uttypes.pair("a", ""), uttypes.pair("b", "2")])]
+    test.assert(run("{k*}", sparse) == "a,b=2")
+    test.assert(run("{;k*}", sparse) == ";a;b=2")
+    test.assert(run("{?k*}", sparse) == "?a=&b=2")
+
+@test
+fn test_a_list_with_empty_members_follows_the_same_rule()
+    test.case("members")
+    let vars = [uttypes.var_list("l", ["", "x"])]
+    test.assert(run("{l}", vars) == ",x")
+    test.assert(run("{l*}", vars) == ",x")
+    test.assert(run("{;l*}", vars) == ";l;l=x")
+    test.assert(run("{?l*}", vars) == "?l=&l=x")
+    test.assert(run("{?l}", vars) == "?l=,x")
+    test.assert(run("{/l*}", vars) == "//x")
+
+@test
+fn test_a_prefix_on_a_list_or_an_array_is_an_expansion_error()
+    test.case("the error")
+    let vars = [uttypes.var_list("l", ["a"]),
+        uttypes.var_assoc("m", [uttypes.pair("k", "v")]),
+        uttypes.var_string("s", "abc")]
+    match uritemplate.expand("{l:1}", vars)
+        Err(e) =>
+            test.assert(e.code == UT_ERR_PREFIX_ON_COMPOSITE)
+            test.assert(e.at == -1)
+        Ok(_)  => test.fail("expanded")
+    test.assert(run("{m:1}", vars) == "!")
+    test.assert(run("x{s:2}{l:2}", vars) == "!")
+
+    test.case("on a string it cuts, and on an undefined name it does nothing")
+    test.assert(run("{s:2}", vars) == "ab")
+    test.assert(run("{u:2}", vars) == "")
+    test.assert(run("{l:2}", [uttypes.var_list("l", [])]) == "")
+
+// ── Expansion by operator ────────────────────────────────────────────
+
+@test
+fn test_each_operator_writes_its_first_string_and_separator()
+    test.case("two defined variables and one undefined")
+    let vars = [uttypes.var_string("x", "1"), uttypes.var_string("y", "2")]
+    test.assert(run("{x,u,y}", vars) == "1,2")
+    test.assert(run("{+x,u,y}", vars) == "1,2")
+    test.assert(run("{#x,u,y}", vars) == "#1,2")
+    test.assert(run("{.x,u,y}", vars) == ".1.2")
+    test.assert(run("{/x,u,y}", vars) == "/1/2")
+    test.assert(run("{;x,u,y}", vars) == ";x=1;y=2")
+    test.assert(run("{?x,u,y}", vars) == "?x=1&y=2")
+    test.assert(run("{&x,u,y}", vars) == "&x=1&y=2")
+
+    test.case("reserved characters pass in + and # only")
+    let v = [uttypes.var_string("p", "/a b?")]
+    test.assert(run("{p}", v) == "%2Fa%20b%3F")
+    test.assert(run("{+p}", v) == "/a%20b?")
+    test.assert(run("{#p}", v) == "#/a%20b?")
+    test.assert(run("{.p}", v) == ".%2Fa%20b%3F")
+    test.assert(run("{/p}", v) == "/%2Fa%20b%3F")
+
+@test
+fn test_literals_are_written_as_uri_characters()
+    test.case("what is already a URI character stays")
+    test.assert(run("http://h/p?q=1#f", []) == "http://h/p?q=1#f")
+    test.assert(run("x%20y", []) == "x%20y")
+    test.assert(run("a'b", []) == "a'b")
+    test.case("a character outside the sets is percent-encoded")
+    test.assert(run("café/ü", []) == "caf%C3%A9/%C3%BC")
+    test.case("a parsed template can be expanded again with other values")
+    match utparse.parse("/{n}")
+        Ok(t)  =>
+            test.assert(utexpand.expand(t, [uttypes.var_string("n", "1")]) == Ok("/1"))
+            test.assert(utexpand.expand(t, [uttypes.var_string("n", "2")]) == Ok("/2"))
+        Err(_) => test.fail("parsed")
