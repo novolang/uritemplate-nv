@@ -5,6 +5,13 @@ All notable changes to uritemplate-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.1 — 2026-11-29
+
+### Changed
+
+- The bodies of `utchars.is_unreserved` and `utchars.is_hex` call `ascii.is_alnum` and `ascii.is_hex_digit`; both keep their names, signatures and answers. `hex_upper` stays: it writes any value above 15 as a letter past `F`, where `ascii.hex_digit` takes the low four bits.
+- The toolchain floor is 0.26.3, the release that has these calls.
+
 ## 0.1.0
 
 The first release.

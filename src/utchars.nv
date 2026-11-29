@@ -19,7 +19,7 @@ use std.str
 // An ASCII letter or digit, or one of `-`, `.`, `_`, `~`: RFC 3986
 // section 2.3.
 pub fn is_unreserved(b: Int) -> Bool []
-    b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '-' or b == '.' or b == '_' or b == '~'
+    ascii.is_alnum(b) or b == '-' or b == '.' or b == '_' or b == '~'
 
 // A general delimiter, `:/?#[]@`, or a sub-delimiter, `!$&'()*+,;=`: RFC
 // 3986 section 2.2.
@@ -28,7 +28,7 @@ pub fn is_reserved(b: Int) -> Bool []
 
 // A hexadecimal digit of either case.
 pub fn is_hex(b: Int) -> Bool []
-    b >= '0' and b <= '9' or b >= 'a' and b <= 'f' or b >= 'A' and b <= 'F'
+    ascii.is_hex_digit(b)
 
 // Whether `s` has a percent-encoded triplet at `i`: a `%` and two
 // hexadecimal digits.

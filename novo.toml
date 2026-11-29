@@ -1,6 +1,6 @@
 [package]
 name        = "uritemplate-nv"
-version     = "0.1.0"
+version     = "0.1.1"
 description = "URI Templates for novo-lang, RFC 6570, all four levels: simple, reserved, fragment, label, path, path-parameter, query and query-continuation expansion; prefix and explode modifiers; string, list and associative-array values; percent-encoding of the unreserved and reserved sets. A template is parsed once into parts that can be expanded any number of times. Checked against the uritemplate-test suite."
 license     = "Apache-2.0"
 stability   = "experimental"
@@ -18,7 +18,7 @@ category    = "networking"
 tags        = ["uri-template", "rfc6570", "url", "uri", "expansion", "percent-encoding", "sans-io"]
 repository  = "https://github.com/novolang/uritemplate-nv"
 maintainers = ["novo-lang"]
-novo        = ">= 0.23.0"
+novo        = ">= 0.26.3"
 
 # A library: no `main`, so `novo pkg build` type-checks and
 # effect-checks every module under `src/` and writes no binary.
